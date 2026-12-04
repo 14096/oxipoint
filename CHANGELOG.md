@@ -4,6 +4,36 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.1-beta9] - 2026-12-04
+
+### Added
+
+- **Timeouts**: requests no longer wait forever. `TransportConfig` has `connect_timeout` (30 s),
+  `read_timeout` (60 s between reads, so large downloads still work) and an optional total `timeout`.
+- **Smarter retries**: exponential backoff with jitter when there is no `Retry-After`
+  (`default_retry_delay` is now the base, `max_retry_delay` the 60 s cap); `Retry-After` is also read
+  as an HTTP date; a `Retry-After` above the cap returns the error immediately instead of blocking.
+  Connection failures are retried (timeouts for idempotent requests only), and 502 is retried for
+  idempotent requests.
+- **Configurable retries**: `TransportConfig::retry_statuses` and `retry_network_errors`.
+- **Shared HTTP client**: `TransportConfig::client` takes a preconfigured `reqwest::Client`
+  (proxy, TLS roots, pool); `GraphClientBuilder::transport_config` sets the whole configuration.
+- **Streaming uploads**: `Body::Stream` / `StreamBody` and `RequestBuilder::body_reader(reader, len)`
+  send a body from an `AsyncRead` without holding it in memory (sent once, never retried).
+- Redirects are limited to 10 and a redirect from `https` to `http` is refused.
+
+### Changed
+
+- **Breaking:** `TransportConfig` is `#[non_exhaustive]`: construct it with `TransportConfig::default()`
+  and the chained setters (`max_retries`, `retry_delay`, `timeout`, ...) instead of a struct literal.
+- **Breaking:** `Body` has a new `Stream` variant.
+- JSON request bodies are serialized once per request instead of once per attempt.
+- `CachedCredential` locks per scope, so a slow sign-in for one scope no longer blocks other scopes.
+- OData quoting and escaping now live in one place (`http::odata`), replacing five copies, and the
+  lenient serde helpers moved from `sharepoint::inner` to `http::serde_helpers`.
+- The demo CLI moved from `src/main.rs` to `examples/demo.rs` (`cargo run --example demo`), so the
+  package no longer builds an `oxipoint` binary.
+
 ## [0.0.1-beta8] - 2026-11-27
 
 ### Added

@@ -1,7 +1,8 @@
 use crate::{
     Result,
+    http::odata::path_literal,
     http::{Body, RawRequest},
-    sharepoint::{Attachment, inner::name_literal},
+    sharepoint::Attachment,
 };
 use bytes::Bytes;
 use reqwest::Method;
@@ -16,7 +17,7 @@ impl AttachmentsRequest {
     pub async fn add(&self, file_name: &str, content: impl Into<Bytes>) -> Result<Attachment> {
         let mut req = RawRequest::new(
             Method::POST,
-            format!("{}/add(FileName={})", self.base, name_literal(file_name)),
+            format!("{}/add(FileName={})", self.base, path_literal(file_name)),
         );
         req.body = Body::Bytes(content.into());
         self.inner.write(req).await?.json()
@@ -26,7 +27,7 @@ impl AttachmentsRequest {
     pub fn by_name(&self, file_name: &str) -> AttachmentRequest {
         AttachmentRequest::new(
             self.inner.clone(),
-            format!("{}({})", self.base, name_literal(file_name)),
+            format!("{}({})", self.base, path_literal(file_name)),
         )
     }
 }

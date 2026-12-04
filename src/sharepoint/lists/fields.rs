@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::sharepoint::inner::name_literal;
+use crate::http::odata::path_literal;
 use crate::{
     Result,
     http::Body,
@@ -34,7 +34,7 @@ impl ListFieldsRequest {
     fn entity(&self, func: &str, arg: &str) -> ListFieldRequest {
         ListFieldRequest::new(
             self.inner.clone(),
-            format!("{}/{func}({})", self.base, name_literal(arg)),
+            format!("{}/{func}({})", self.base, path_literal(arg)),
         )
     }
 

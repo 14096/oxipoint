@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::sharepoint::inner::flex_opt;
+use crate::http::serde_helpers::flex_opt;
 
 /// A SharePoint web (site).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::sharepoint::inner::content_type_id;
+use crate::http::serde_helpers::content_type_id;
 
 /// A content type.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -39,6 +39,8 @@ let graph = GraphClient::builder(cred)
     .build();
 ```
 
+- `transport_config(TransportConfig)` sets timeouts, retry behavior and a shared HTTP client; see
+  [errors and retries](../concepts/errors-and-retries.md).
 - Use `beta` to try preview APIs. They can change without notice; do not depend on them in
   production.
 - Use `base_url` to target a national cloud or a mock server in tests.

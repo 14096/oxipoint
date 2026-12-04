@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::sharepoint::inner::name_literal;
+use crate::http::odata::path_literal;
 use crate::{
     Result,
     http::{Body, Pager, QueryOptions, query::query_methods},
@@ -60,7 +60,7 @@ impl SubscriptionsRequest {
         self.inner
             .tunnel(
                 "MERGE",
-                format!("{}({})", self.base(), name_literal(id)),
+                format!("{}({})", self.base(), path_literal(id)),
                 json_body(properties)?,
             )
             .await?;
@@ -72,7 +72,7 @@ impl SubscriptionsRequest {
         self.inner
             .tunnel(
                 "DELETE",
-                format!("{}({})", self.base(), name_literal(id)),
+                format!("{}({})", self.base(), path_literal(id)),
                 Body::None,
             )
             .await?;

@@ -1,7 +1,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::sharepoint::inner::name_literal;
+use crate::http::odata::path_literal;
 use crate::{
     Result,
     http::Body,
@@ -21,7 +21,7 @@ impl ViewsRequest {
     pub fn by_id(&self, id: &str) -> ViewRequest {
         ViewRequest::new(
             self.inner.clone(),
-            format!("{}/getbyid({})", self.base, name_literal(id)),
+            format!("{}/getbyid({})", self.base, path_literal(id)),
         )
     }
 
@@ -29,7 +29,7 @@ impl ViewsRequest {
     pub fn by_title(&self, title: &str) -> ViewRequest {
         ViewRequest::new(
             self.inner.clone(),
-            format!("{}/getbytitle({})", self.base, name_literal(title)),
+            format!("{}/getbytitle({})", self.base, path_literal(title)),
         )
     }
 

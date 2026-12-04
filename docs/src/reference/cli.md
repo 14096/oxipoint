@@ -1,11 +1,11 @@
 # Demo CLI
 
-The repository also builds an `oxipoint` binary. It is a **demo**: it signs in with a device code,
+The repository contains a runnable example, `examples/demo.rs`. It is a **demo** and is not part of the published library: it signs in with a device code,
 creates a custom list named `TEST` with three columns shown in the default view, and adds ten random
 items.
 
 ```text
-oxipoint <site-url> --client-id <id> [--tenant <tenant>]
+cargo run --example demo -- <site-url> --client-id <id> [--tenant <tenant>]
 ```
 
 | Option / variable                         | Meaning                                              |
@@ -20,5 +20,5 @@ See `.env.example`.
 
 ```sh
 cp .env.example .env     # fill in the values
-cargo run
+cargo run --example demo
 ```

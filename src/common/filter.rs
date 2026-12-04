@@ -24,7 +24,7 @@ pub trait ODataValue {
 
 impl ODataValue for str {
     fn to_odata(&self) -> String {
-        format!("'{}'", self.replace('\'', "''"))
+        crate::http::odata::quote(self)
     }
 }
 

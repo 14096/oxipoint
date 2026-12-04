@@ -34,16 +34,12 @@
 #![warn(missing_docs)]
 
 pub mod auth;
-mod error;
-pub mod fields;
-pub mod filter;
+mod common;
 pub mod http;
-mod secret;
 
 #[cfg(feature = "graph")]
 pub mod graph;
 #[cfg(feature = "sharepoint")]
 pub mod sharepoint;
 
-pub use error::{Error, Result};
-pub use secret::Secret;
+pub use common::{Error, Result, Secret, fields, filter};

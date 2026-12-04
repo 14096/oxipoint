@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::sharepoint::inner::flex_string;
+use crate::http::serde_helpers::flex_string;
 
 /// A user or other principal.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

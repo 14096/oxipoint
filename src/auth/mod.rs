@@ -12,6 +12,7 @@
 use std::{
     collections::HashMap,
     fmt::Debug,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -81,7 +82,7 @@ pub trait TokenCredential: Send + Sync + Debug {
 #[derive(Debug)]
 pub struct CachedCredential<C> {
     inner: C,
-    cache: Mutex<HashMap<String, AccessToken>>,
+    cache: Mutex<HashMap<String, Arc<Mutex<Option<AccessToken>>>>>,
 }
 
 impl<C: TokenCredential> CachedCredential<C> {
@@ -97,13 +98,21 @@ impl<C: TokenCredential> CachedCredential<C> {
 #[async_trait]
 impl<C: TokenCredential> TokenCredential for CachedCredential<C> {
     async fn get_token(&self, scope: &str) -> Result<AccessToken> {
-        // The lock is held during renewal so concurrent callers share one sign-in.
-        let mut cache = self.cache.lock().await;
-        if let Some(t) = cache.get(scope).filter(|t| !t.is_expiring()) {
+        let slot = self
+            .cache
+            .lock()
+            .await
+            .entry(scope.to_owned())
+            .or_default()
+            .clone();
+        // The scope's lock is held during renewal so concurrent callers share one sign-in
+        // while other scopes are not blocked.
+        let mut cached = slot.lock().await;
+        if let Some(t) = cached.as_ref().filter(|t| !t.is_expiring()) {
             return Ok(t.clone());
         }
         let token = self.inner.get_token(scope).await?;
-        cache.insert(scope.to_owned(), token.clone());
+        *cached = Some(token.clone());
         Ok(token)
     }
 }
@@ -176,6 +185,30 @@ mod tests {
         c.get_token("a").await.unwrap();
         c.get_token("a").await.unwrap();
         assert_eq!(c.inner.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[derive(Debug)]
+    struct SlowFirst;
+
+    #[async_trait]
+    impl TokenCredential for SlowFirst {
+        async fn get_token(&self, scope: &str) -> Result<AccessToken> {
+            if scope == "slow" {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+            Ok(AccessToken::new("t", Duration::from_secs(3600)))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_scope_does_not_block_another() {
+        let c = Arc::new(CachedCredential::new(SlowFirst));
+        let c2 = c.clone();
+        let slow = tokio::spawn(async move { c2.get_token("slow").await });
+        tokio::task::yield_now().await;
+        let fast = tokio::time::timeout(Duration::from_secs(5), c.get_token("fast")).await;
+        slow.abort();
+        assert!(fast.is_ok());
     }
 
     #[test]

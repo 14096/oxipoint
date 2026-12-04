@@ -7,7 +7,8 @@ use serde::Serialize;
 use crate::{
     Result,
     http::Body,
-    sharepoint::inner::{id_literal, json_body, post},
+    http::odata::path_literal,
+    sharepoint::inner::{json_body, post},
 };
 
 collection!(
@@ -20,7 +21,7 @@ impl FieldsRequest {
     pub fn by_id(&self, id: &str) -> FieldRequest {
         FieldRequest::new(
             self.inner.clone(),
-            format!("{}/getbyid({})", self.base, id_literal(id)),
+            format!("{}/getbyid({})", self.base, path_literal(id)),
         )
     }
 

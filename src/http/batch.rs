@@ -87,7 +87,7 @@ pub(crate) fn header_map<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>
     map
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "graph", feature = "sharepoint")))]
 mod tests {
     use super::*;
 

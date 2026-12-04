@@ -8,7 +8,7 @@ help: ## Show available targets
 build: ## Build (debug)
 	cargo build
 
-release: ## Build optimized binary
+release: ## Build the library optimized
 	cargo build --release
 
 test: ## Run unit tests and doctests
@@ -37,10 +37,10 @@ features: ## Check main feature combinations
 	cargo check --lib --no-default-features --features sharepoint,auth-device-code,auth-browser,auth-certificate
 
 run: ## Run the demo CLI (browser login); reads .env / OXIPOINT_* env vars or ARGS="<site-url> --client-id ID"
-	cargo run -- $(ARGS)
+	cargo run --example demo -- $(ARGS)
 
 run-device: ## Run the demo CLI with device code login
-	cargo run -- --device-code $(ARGS)
+	cargo run --example demo -- --device-code $(ARGS)
 
 clean: ## Remove build artifacts
 	cargo clean

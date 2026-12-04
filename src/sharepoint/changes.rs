@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::sharepoint::inner::content_type_id;
+use crate::http::serde_helpers::content_type_id;
 
 /// Selects which changes `get_changes` returns.
 #[derive(Debug, Clone, Default, PartialEq)]

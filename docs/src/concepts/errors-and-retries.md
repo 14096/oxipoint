@@ -74,7 +74,7 @@ Query strings, headers and tokens are never logged.
 The SDK only emits events; your application decides where they go by installing a subscriber:
 
 ```toml
-oxipoint = { version = "0.0.1-beta8", features = ["tracing"] }
+oxipoint = { version = "0.0.1-beta9", features = ["tracing"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ```
 
@@ -82,7 +82,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing_subscriber::fmt()
     .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
     .init();
-// RUST_LOG=oxipoint=debug cargo run   (output goes to stderr)
+// RUST_LOG=oxipoint=debug cargo run --example demo   (output goes to stderr)
 ```
 
 Use `tracing-appender` for files, or any other `tracing` subscriber, to send the events elsewhere.
@@ -91,11 +91,16 @@ Use `tracing-appender` for files, or any other `tracing` subscriber, to send the
 
 Microsoft 365 throttles heavy callers. oxipoint handles this for you:
 
-- **429**, **503** and **504** are retried up to **3 times** by default.
-- It waits for the `Retry-After` header when present, and **1 second** otherwise.
+- **429**, **502**, **503** and **504** are retried up to **3 times** by default.
+- It waits for the `Retry-After` header (seconds or an HTTP date) when present. Otherwise it backs
+  off exponentially with jitter: about 1 s, 2 s, 4 s, ... up to 60 s.
+- A `Retry-After` longer than the maximum delay (60 s by default) is not waited for; the error is
+  returned immediately so your code can decide what to do.
+- Connection failures are retried for every method. Timeouts are retried for idempotent requests only.
 - After the last attempt, the final error is returned.
-- `503` (without `Retry-After`) and `504` are **not** retried for non-idempotent requests, to
-  avoid performing a write twice.
+- To avoid performing a write twice, `502` and `504` are only retried for idempotent requests
+  (`GET`, `HEAD`, `OPTIONS`), and `503` only when it carries `Retry-After`. `429` is always retried.
+- A request with a streamed body (`body_reader`) is sent once and never retried.
 
 Tune the count:
 
@@ -103,22 +108,50 @@ Tune the count:
 let graph = GraphClient::builder(cred).max_retries(5).build();
 ```
 
-For SharePoint, supply a `TransportConfig`:
+For everything else, supply a `TransportConfig`. It is `#[non_exhaustive]`, so build it with the
+chained setters (it works for both clients):
 
 ```rust
 use std::time::Duration;
 use oxipoint::http::TransportConfig;
+use reqwest::StatusCode;
 
-let sp = SharePointClient::with_config(
-    site_url,
-    cred,
-    TransportConfig {
-        max_retries: 6,
-        default_retry_delay: Duration::from_secs(2),
-        ..Default::default()
-    },
-)?;
+let config = TransportConfig::default()
+    .max_retries(6)
+    .retry_delay(Duration::from_secs(2))      // base of the exponential backoff
+    .max_retry_delay(Duration::from_secs(30)) // cap, also the longest Retry-After we wait for
+    .connect_timeout(Duration::from_secs(10)) // default 30 s
+    .read_timeout(Duration::from_secs(30))    // default 60 s between reads
+    .timeout(Duration::from_secs(300))        // optional limit for a whole request
+    .retry_statuses([StatusCode::TOO_MANY_REQUESTS, StatusCode::SERVICE_UNAVAILABLE]);
+
+let sp = SharePointClient::with_config(site_url, cred.clone(), config.clone())?;
+let graph = GraphClient::builder(cred).transport_config(config).build();
 ```
+
+### Timeouts
+
+Requests no longer wait forever: connecting is limited to 30 seconds and each read of the response
+to 60 seconds. The read timeout limits idle time, not total time, so large downloads still work.
+Set `timeout` to also bound the whole request, which includes downloading the body.
+
+### Sharing an HTTP client
+
+Pass your own `reqwest::Client` (proxy, extra TLS roots, connection pool) with
+`TransportConfig::client`, and reuse it for both clients:
+
+```rust
+let http = reqwest::Client::builder().proxy(reqwest::Proxy::https("http://proxy:8080")?).build()?;
+let config = TransportConfig::default().client(http);
+```
+
+The connect and read timeouts and the redirect policy of the config apply to clients oxipoint
+builds itself, not to one you provide.
+
+### Redirects
+
+At most 10 redirects are followed, and a redirect from `https` to `http` is refused. reqwest drops
+the `Authorization` header when a redirect leaves the host.
 
 ### Inside batches
 

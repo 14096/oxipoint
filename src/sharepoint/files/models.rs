@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::sharepoint::{SpUser, inner::flex_opt};
+use crate::{http::serde_helpers::flex_opt, sharepoint::SpUser};
 
 /// A folder.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

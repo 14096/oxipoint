@@ -5,7 +5,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
 
-use tokio::io::AsyncWrite;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{Pager, QueryOptions, StreamResponse, Transport};
 use crate::{Error, Result};
@@ -20,6 +20,36 @@ pub enum Body {
     Json(serde_json::Value),
     /// Raw bytes (sent as `application/octet-stream` unless a content type header is set).
     Bytes(Bytes),
+    /// A body streamed from a reader, never held in memory. It can be sent only once, so a
+    /// request with this body is not retried.
+    Stream(StreamBody),
+}
+
+/// A request body read from an [`AsyncRead`] while it is sent. See [`Body::Stream`].
+#[derive(Clone)]
+pub struct StreamBody(Arc<std::sync::Mutex<Option<reqwest::Body>>>);
+
+impl StreamBody {
+    /// Streams `reader` as the body.
+    pub fn new<R>(reader: R) -> Self
+    where
+        R: AsyncRead + Send + Sync + 'static,
+    {
+        let stream = tokio_util::io::ReaderStream::new(reader);
+        Self(Arc::new(std::sync::Mutex::new(Some(
+            reqwest::Body::wrap_stream(stream),
+        ))))
+    }
+
+    pub(crate) fn take(&self) -> Option<reqwest::Body> {
+        self.0.lock().ok().and_then(|mut g| g.take())
+    }
+}
+
+impl std::fmt::Debug for StreamBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StreamBody")
+    }
 }
 
 /// A transport-independent description of an HTTP request.
@@ -150,6 +180,22 @@ impl RequestBuilder {
     /// Sets a raw byte body.
     pub fn body(mut self, bytes: impl Into<Bytes>) -> Self {
         self.req.body = Body::Bytes(bytes.into());
+        self
+    }
+
+    /// Streams `reader` as the body without loading it into memory.
+    ///
+    /// `len` is the exact number of bytes the reader yields; it is sent as `Content-Length`,
+    /// which Graph and SharePoint uploads require. A streamed body is sent once and is not
+    /// retried.
+    pub fn body_reader<R>(mut self, reader: R, len: u64) -> Self
+    where
+        R: AsyncRead + Send + Sync + 'static,
+    {
+        self.req.body = Body::Stream(StreamBody::new(reader));
+        self.req
+            .headers
+            .insert(reqwest::header::CONTENT_LENGTH, HeaderValue::from(len));
         self
     }
 

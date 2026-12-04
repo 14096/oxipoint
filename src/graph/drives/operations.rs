@@ -2,6 +2,7 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 
 use super::{DriveItem, DriveItemRequest, DriveRequest, ItemPreview, ThumbnailSet};
+use crate::http::odata::path_literal;
 use crate::{
     Result,
     graph::pager,
@@ -97,10 +98,9 @@ impl DriveItemRequest {
 impl DriveRequest {
     /// Searches the drive (`/root/search(q=...)`) for items matching `text` (file names, metadata and content).
     pub async fn find(&self, text: &str) -> Result<Vec<DriveItem>> {
-        let q = crate::http::encode_path(&text.replace('\'', "''"));
         pager(
             &self.t,
-            &format!("{}/root/search(q='{q}')", self.base),
+            &format!("{}/root/search(q={})", self.base, path_literal(text)),
             &self.query,
         )
         .collect_all()

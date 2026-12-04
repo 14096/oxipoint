@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use crate::sharepoint::inner::name_literal;
+use crate::http::odata::path_literal;
 use crate::{
     Result,
     http::Body,
@@ -17,7 +17,7 @@ impl ListContentTypesRequest {
     pub fn by_id(&self, id: &str) -> ListContentTypeRequest {
         ListContentTypeRequest::new(
             self.inner.clone(),
-            format!("{}({})", self.base, name_literal(id)),
+            format!("{}({})", self.base, path_literal(id)),
         )
     }
 

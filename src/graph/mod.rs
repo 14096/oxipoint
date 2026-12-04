@@ -125,6 +125,12 @@ impl GraphClientBuilder {
         self
     }
 
+    /// Replaces the transport settings (retries, timeouts, shared HTTP client, default headers).
+    pub fn transport_config(mut self, config: TransportConfig) -> Self {
+        self.config = config;
+        self
+    }
+
     /// Sets the maximum number of retries for throttled requests.
     pub fn max_retries(mut self, n: u32) -> Self {
         self.config.max_retries = n;

@@ -81,6 +81,20 @@ let mut out = tokio::fs::File::create("export.csv").await?;
 let bytes = graph.request(Method::GET, "/some/large/export").copy_to(&mut out).await?;
 ```
 
+## Streaming a large upload
+
+`body_reader` sends a reader without loading it into memory. Pass the exact length, which is sent as
+`Content-Length`. A streamed body can be sent only once, so the request is not retried.
+
+```rust
+let file = tokio::fs::File::open("big.bin").await?;
+let len = file.metadata().await?.len();
+graph.request(Method::PUT, "/drives/{drive-id}/items/{parent-id}:/big.bin:/content")
+    .body_reader(file, len)
+    .send()
+    .await?;
+```
+
 ## SharePoint
 
 ```rust

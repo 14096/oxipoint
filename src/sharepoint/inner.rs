@@ -9,13 +9,12 @@ use reqwest::{
     Method,
     header::{HeaderName, IF_MATCH},
 };
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::Mutex;
 
 use crate::{
     Result,
-    http::{Body, QueryOptions, RawRequest, Response, Transport, encode_path, header_value},
+    http::{Body, QueryOptions, RawRequest, Response, Transport, header_value},
 };
 
 pub(crate) const ACCEPT: &str = "application/json;odata=nometadata";
@@ -93,11 +92,6 @@ impl Inner {
     }
 }
 
-/// Escapes a value for use inside an OData string literal in a URL path.
-pub(crate) fn odata_str(s: &str) -> String {
-    encode_path(&s.replace('\'', "''"))
-}
-
 pub(crate) fn get_req(path: &str, q: &QueryOptions) -> RawRequest {
     let mut r = RawRequest::new(Method::GET, path);
     r.query = q.pairs().to_vec();
@@ -125,43 +119,4 @@ pub(crate) async fn post_action(inner: &Inner, path: String, body: Body) -> Resu
     req.body = body;
     inner.write(req).await?;
     Ok(())
-}
-
-pub(crate) fn id_literal(id: &str) -> String {
-    format!("'{}'", odata_str(id))
-}
-
-pub(crate) fn name_literal(s: &str) -> String {
-    format!("'{}'", odata_str(s))
-}
-
-pub(crate) fn flex_opt<'de, D: Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<String>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::String(s)) => Some(s),
-        Some(Value::Number(n)) => Some(n.to_string()),
-        _ => None,
-    })
-}
-
-pub(crate) fn flex_string<'de, D: Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<String, D::Error> {
-    Ok(flex_opt(d)?.unwrap_or_default())
-}
-
-/// Accepts a plain string or the `{ "StringValue": ... }` wrapper used for content type ids.
-pub(crate) fn content_type_id<'de, D: Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<String, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::String(s)) => s,
-        Some(Value::Object(o)) => o
-            .get("StringValue")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        _ => String::new(),
-    })
 }

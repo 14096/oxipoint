@@ -73,7 +73,7 @@ use oxipoint::http::TransportConfig;
 let sp = SharePointClient::with_config(
     &server.uri(),
     StaticTokenCredential::new("t"),
-    TransportConfig { max_retries: 2, default_retry_delay: Duration::from_millis(1), ..Default::default() },
+    TransportConfig::default().max_retries(2).retry_delay(Duration::from_millis(1)),
 )?;
 ```
 

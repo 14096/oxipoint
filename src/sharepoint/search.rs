@@ -1,5 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
+use crate::http::odata;
 use reqwest::Method;
 use serde_json::Value;
 
@@ -119,23 +120,22 @@ impl SpSearch {
 
     fn request(&self, start_row: u32) -> RawRequest {
         let mut r = RawRequest::new(Method::GET, "/search/query");
-        r.query
-            .push(("querytext".into(), name_literal_raw(&self.text)));
+        r.query.push(("querytext".into(), odata::quote(&self.text)));
         if let Some(t) = &self.template {
-            r.query.push(("querytemplate".into(), name_literal_raw(t)));
+            r.query.push(("querytemplate".into(), odata::quote(t)));
         }
         if !self.select.is_empty() {
             r.query.push((
                 "selectproperties".into(),
-                name_literal_raw(&self.select.join(",")),
+                odata::quote(&self.select.join(",")),
             ));
         }
         if !self.sort.is_empty() {
             r.query
-                .push(("sortlist".into(), name_literal_raw(&self.sort.join(","))));
+                .push(("sortlist".into(), odata::quote(&self.sort.join(","))));
         }
         if let Some(x) = &self.refiners {
-            r.query.push(("refiners".into(), name_literal_raw(x)));
+            r.query.push(("refiners".into(), odata::quote(x)));
         }
         if let Some(b) = self.trim_duplicates {
             r.query.push(("trimduplicates".into(), b.to_string()));
@@ -171,12 +171,6 @@ impl SpSearch {
             start += n;
         }
     }
-}
-
-/// Wraps a value in single quotes, doubling quotes inside it, as the search endpoint expects
-/// for string parameters. The transport percent-encodes the result.
-fn name_literal_raw(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
 }
 
 /// Reads an array that may be a plain array (light format) or `{ "results": [...] }` (verbose).

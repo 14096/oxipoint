@@ -2,7 +2,7 @@
 //! shown in the default view, and adds 10 random items.
 //!
 //! ```text
-//! oxipoint <site-url> --client-id <id> [--tenant <tenant>]
+//! cargo run --example demo -- <site-url> --client-id <id> [--tenant <tenant>]
 //! ```
 //! Values can also come from the environment or a `.env` file in the working directory
 //! (`OXIPOINT_SITE_URL`, `OXIPOINT_CLIENT_ID`, `OXIPOINT_TENANT`). See `.env.example`.
@@ -134,7 +134,7 @@ async fn main() -> ExitCode {
             if !msg.is_empty() {
                 eprintln!("error: {msg}\n");
             }
-            eprintln!("usage: oxipoint <site-url> --client-id <id> [--tenant <tenant>]");
+            eprintln!("usage: demo <site-url> --client-id <id> [--tenant <tenant>]");
             return if msg.is_empty() {
                 ExitCode::SUCCESS
             } else {

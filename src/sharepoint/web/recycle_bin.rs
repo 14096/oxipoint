@@ -1,5 +1,5 @@
-use crate::sharepoint::inner::{id_literal, post_action};
 use crate::{Result, http::Body, sharepoint::RecycleBinItem};
+use crate::{http::odata::path_literal, sharepoint::inner::post_action};
 use serde_json::json;
 
 collection!(
@@ -12,7 +12,7 @@ impl RecycleBinRequest {
     pub fn item(&self, id: &str) -> RecycleBinItemRequest {
         RecycleBinItemRequest::new(
             self.inner.clone(),
-            format!("{}({})", self.base, id_literal(id)),
+            format!("{}({})", self.base, path_literal(id)),
         )
     }
 

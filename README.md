@@ -328,6 +328,19 @@ let graph = GraphClient::builder(cred)
     .build();
 ```
 
+Timeouts, backoff, retried statuses and a shared HTTP client live in `TransportConfig`, which both
+clients accept (`GraphClient::builder(..).transport_config(..)`, `SharePointClient::with_config`):
+
+```rust
+use std::time::Duration;
+use oxipoint::http::TransportConfig;
+
+let config = TransportConfig::default()
+    .max_retries(5)
+    .connect_timeout(Duration::from_secs(10))
+    .timeout(Duration::from_secs(300)); // optional limit for a whole request
+```
+
 ## Using SharePoint REST
 
 `SharePointClient` is bound to a site URL. Tokens are requested for the tenant host, requests use
@@ -586,8 +599,14 @@ match graph.me().get().await {
 - **Logging**: with the `tracing` feature the transport emits `debug` events per request and `warn`
   events for retries and failures (never tokens or query strings). Install a `tracing` subscriber
   to see them, for example `tracing_subscriber::fmt().init()` and `RUST_LOG=oxipoint=debug`.
-- **Throttling**: 429 responses (and 503/504 for idempotent requests; a 503 with `Retry-After` always)
-  are retried up to 3 times (configurable), waiting for `Retry-After` when present, 1 second otherwise. After that the last error is returned.
+- **Throttling and timeouts**: 429 responses (and 502/503/504 for idempotent requests; a 503 with
+  `Retry-After` always) and connection failures are retried up to 3 times (configurable). It waits for
+  `Retry-After` (seconds or date) when present, otherwise backs off exponentially with jitter; a
+  `Retry-After` above the 60 second cap returns the error at once. Connecting is limited to 30 s and
+  each read to 60 s by default. Set all of this, a total `timeout`, the retried statuses or a shared
+  `reqwest::Client` with `TransportConfig` (see below). After the last attempt the error is returned.
+- **Streaming uploads**: `RequestBuilder::body_reader(reader, len)` sends a file without loading it
+  into memory (not retried).
 - **Paging**: `list()` collects every page; `pages()` / `pager()` return a `Pager` with
   `next_page()` and `collect_all()`. Graph, SharePoint light and verbose continuation links work.
 - **Credential safety**: the bearer token is only ever sent to the client's own host. A request or

@@ -1,9 +1,13 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use bytes::Bytes;
 use reqwest::{
     StatusCode,
-    header::{HeaderMap, RETRY_AFTER},
+    header::{CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER},
+    redirect,
 };
 use serde_json::Value;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -12,15 +16,51 @@ use url::Url;
 use super::{Body, RawRequest, Response};
 use crate::{Error, Result, auth::TokenCredential};
 
+const MAX_REDIRECTS: usize = 10;
+
 /// Tunable behavior of a [`Transport`].
+///
+/// Start from [`TransportConfig::default`] and chain the setters:
+///
+/// ```
+/// use std::time::Duration;
+/// use oxipoint::http::TransportConfig;
+///
+/// let config = TransportConfig::default()
+///     .max_retries(5)
+///     .retry_delay(Duration::from_secs(2))
+///     .timeout(Duration::from_secs(300));
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TransportConfig {
-    /// Maximum number of retries for 429/503/504 responses.
+    /// Maximum number of retries for throttled or failed requests.
     pub max_retries: u32,
-    /// Delay used when a throttled response has no `Retry-After` header.
+    /// Base delay of the exponential backoff, used when a throttled response has no
+    /// `Retry-After` header. Attempt `n` waits `base * 2^(n-1)` with jitter, up to
+    /// [`max_retry_delay`](Self::max_retry_delay).
     pub default_retry_delay: Duration,
+    /// Longest wait between attempts. A `Retry-After` above this value is not waited for:
+    /// the error is returned immediately.
+    pub max_retry_delay: Duration,
+    /// Statuses that may be retried (default 429, 502, 503, 504). 429 is always retried;
+    /// 503 is retried for non-idempotent requests only with a `Retry-After`; the others only
+    /// for idempotent requests (`GET`, `HEAD`, `OPTIONS`).
+    pub retry_statuses: Vec<StatusCode>,
+    /// Retry connection failures (any method) and timeouts (idempotent requests only).
+    pub retry_network_errors: bool,
+    /// Time allowed to establish a connection (default 30 seconds).
+    pub connect_timeout: Duration,
+    /// Time allowed between two reads of a response (default 60 seconds). Unlike
+    /// [`timeout`](Self::timeout) it does not limit how long a large download may take.
+    pub read_timeout: Duration,
+    /// Optional limit for a whole request, including reading the body.
+    pub timeout: Option<Duration>,
     /// Headers added to every request.
     pub default_headers: HeaderMap,
+    /// A preconfigured client (proxy, TLS roots, pool settings). When set, the connect and
+    /// read timeouts and the redirect policy of this configuration are not applied to it.
+    pub client: Option<reqwest::Client>,
 }
 
 impl Default for TransportConfig {
@@ -28,8 +68,107 @@ impl Default for TransportConfig {
         Self {
             max_retries: 3,
             default_retry_delay: Duration::from_secs(1),
+            max_retry_delay: Duration::from_secs(60),
+            retry_statuses: vec![
+                StatusCode::TOO_MANY_REQUESTS,
+                StatusCode::BAD_GATEWAY,
+                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::GATEWAY_TIMEOUT,
+            ],
+            retry_network_errors: true,
+            connect_timeout: Duration::from_secs(30),
+            read_timeout: Duration::from_secs(60),
+            timeout: None,
             default_headers: HeaderMap::new(),
+            client: None,
         }
+    }
+}
+
+impl TransportConfig {
+    /// Sets [`max_retries`](Self::max_retries).
+    pub fn max_retries(mut self, n: u32) -> Self {
+        self.max_retries = n;
+        self
+    }
+
+    /// Sets [`default_retry_delay`](Self::default_retry_delay).
+    pub fn retry_delay(mut self, delay: Duration) -> Self {
+        self.default_retry_delay = delay;
+        self
+    }
+
+    /// Sets [`max_retry_delay`](Self::max_retry_delay).
+    pub fn max_retry_delay(mut self, delay: Duration) -> Self {
+        self.max_retry_delay = delay;
+        self
+    }
+
+    /// Sets [`retry_statuses`](Self::retry_statuses).
+    pub fn retry_statuses(mut self, statuses: impl IntoIterator<Item = StatusCode>) -> Self {
+        self.retry_statuses = statuses.into_iter().collect();
+        self
+    }
+
+    /// Sets [`retry_network_errors`](Self::retry_network_errors).
+    pub fn retry_network_errors(mut self, retry: bool) -> Self {
+        self.retry_network_errors = retry;
+        self
+    }
+
+    /// Sets [`connect_timeout`](Self::connect_timeout).
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
+    }
+
+    /// Sets [`read_timeout`](Self::read_timeout).
+    pub fn read_timeout(mut self, timeout: Duration) -> Self {
+        self.read_timeout = timeout;
+        self
+    }
+
+    /// Sets [`timeout`](Self::timeout).
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Sets [`default_headers`](Self::default_headers).
+    pub fn default_headers(mut self, headers: HeaderMap) -> Self {
+        self.default_headers = headers;
+        self
+    }
+
+    /// Uses a shared, preconfigured [`reqwest::Client`] (see [`client`](Self::client)).
+    pub fn client(mut self, client: reqwest::Client) -> Self {
+        self.client = Some(client);
+        self
+    }
+
+    fn build_client(&self) -> reqwest::Client {
+        if let Some(c) = &self.client {
+            return c.clone();
+        }
+        let policy = redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if attempt.url().scheme() != "https"
+                && attempt.previous().iter().any(|u| u.scheme() == "https")
+            {
+                attempt.error("refusing to follow a redirect from https to http")
+            } else {
+                attempt.follow()
+            }
+        });
+        let mut b = reqwest::Client::builder()
+            .connect_timeout(self.connect_timeout)
+            .read_timeout(self.read_timeout)
+            .redirect(policy);
+        if let Some(t) = self.timeout {
+            b = b.timeout(t);
+        }
+        b.build().unwrap_or_default()
     }
 }
 
@@ -56,7 +195,7 @@ impl Transport {
         config: TransportConfig,
     ) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: config.build_client(),
             credential,
             scope: scope.into(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
@@ -122,6 +261,17 @@ impl Transport {
     /// retries. A non-2xx body is read in full and mapped to [`Error::Http`].
     async fn execute(&self, req: &RawRequest) -> Result<reqwest::Response> {
         let url = self.build_url(req)?;
+        let idempotent = matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS");
+        // A streamed body is consumed by the first attempt and cannot be replayed.
+        let max_retries = if matches!(req.body, Body::Stream(_)) {
+            0
+        } else {
+            self.config.max_retries
+        };
+        let json_body = match &req.body {
+            Body::Json(v) => Some(Bytes::from(serde_json::to_vec(v)?)),
+            _ => None,
+        };
         let mut attempt = 0;
         loop {
             let mut rb = self.client.request(req.method.clone(), url.clone());
@@ -137,12 +287,48 @@ impl Transport {
                     rb.header(reqwest::header::CONTENT_LENGTH, 0)
                 }
                 Body::None => rb,
-                Body::Json(v) => rb.json(v),
+                Body::Json(_) => {
+                    if !req.headers.contains_key(CONTENT_TYPE)
+                        && !self.config.default_headers.contains_key(CONTENT_TYPE)
+                    {
+                        rb = rb.header(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                    }
+                    rb.body(json_body.clone().unwrap_or_default())
+                }
                 Body::Bytes(b) => rb.body(b.clone()),
+                Body::Stream(s) => match s.take() {
+                    Some(body) => rb.body(body),
+                    None => {
+                        return Err(Error::Config(
+                            "a streamed request body can only be sent once".into(),
+                        ));
+                    }
+                },
             };
             #[cfg(feature = "tracing")]
             let started = std::time::Instant::now();
-            let resp = rb.send().await?;
+            let resp = match rb.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    let retryable = self.config.retry_network_errors
+                        && (e.is_connect() || (idempotent && e.is_timeout()));
+                    if retryable && attempt < max_retries {
+                        attempt += 1;
+                        let delay = self.backoff(attempt);
+                        #[cfg(feature = "tracing")]
+                        tracing::warn!(
+                            error = %e,
+                            attempt,
+                            max_retries,
+                            delay_ms = delay.as_millis() as u64,
+                            "oxipoint retrying after a network error"
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(e.into());
+                }
+            };
             let status = resp.status();
             #[cfg(feature = "tracing")]
             tracing::debug!(
@@ -159,28 +345,33 @@ impl Transport {
             }
             let headers = resp.headers().clone();
             let body = resp.bytes().await?;
-            let idempotent = matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS");
-            let retryable = match status {
-                StatusCode::TOO_MANY_REQUESTS => true,
-                StatusCode::SERVICE_UNAVAILABLE => {
-                    idempotent || headers.contains_key(reqwest::header::RETRY_AFTER)
+            let listed = self.config.retry_statuses.contains(&status);
+            let retryable = listed
+                && match status {
+                    StatusCode::TOO_MANY_REQUESTS => true,
+                    StatusCode::SERVICE_UNAVAILABLE => {
+                        idempotent || headers.contains_key(RETRY_AFTER)
+                    }
+                    _ => idempotent,
+                };
+            if retryable && attempt < max_retries {
+                let delay = match retry_after(&headers) {
+                    Some(d) => Some(d).filter(|d| *d <= self.config.max_retry_delay),
+                    None => Some(self.backoff(attempt + 1)),
+                };
+                if let Some(delay) = delay {
+                    attempt += 1;
+                    #[cfg(feature = "tracing")]
+                    tracing::warn!(
+                        status = status.as_u16(),
+                        attempt,
+                        max_retries,
+                        delay_ms = delay.as_millis() as u64,
+                        "oxipoint retrying request"
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
                 }
-                StatusCode::GATEWAY_TIMEOUT => idempotent,
-                _ => false,
-            };
-            if retryable && attempt < self.config.max_retries {
-                attempt += 1;
-                let delay = retry_delay(&headers, self.config.default_retry_delay);
-                #[cfg(feature = "tracing")]
-                tracing::warn!(
-                    status = status.as_u16(),
-                    attempt,
-                    max_retries = self.config.max_retries,
-                    delay_ms = delay.as_millis() as u64,
-                    "oxipoint retrying request"
-                );
-                tokio::time::sleep(delay).await;
-                continue;
             }
             let err = parse_service_error(status, &headers, &body);
             #[cfg(feature = "tracing")]
@@ -192,6 +383,16 @@ impl Transport {
             );
             return Err(err);
         }
+    }
+
+    /// Exponential backoff for the given (1-based) retry, with 50-100% jitter.
+    fn backoff(&self, attempt: u32) -> Duration {
+        let exp = self
+            .config
+            .default_retry_delay
+            .saturating_mul(1u32 << (attempt - 1).min(16))
+            .min(self.config.max_retry_delay);
+        exp.mul_f64(0.5 + rand::random::<f64>() * 0.5)
     }
 }
 
@@ -231,13 +432,14 @@ impl StreamResponse {
     }
 }
 
-fn retry_delay(headers: &HeaderMap, default: Duration) -> Duration {
-    headers
-        .get(RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or(default)
+/// Parses `Retry-After` as delta-seconds or an HTTP date.
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let v = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = v.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    let at = httpdate::parse_http_date(v).ok()?;
+    Some(at.duration_since(SystemTime::now()).unwrap_or_default())
 }
 
 /// Converts an error response (Graph, SharePoint light or verbose format) to [`Error::Http`].
@@ -269,284 +471,4 @@ pub(crate) fn parse_service_error(status: StatusCode, headers: &HeaderMap, body:
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::auth::StaticTokenCredential;
-    use reqwest::Method;
-    use wiremock::{
-        Mock, MockServer, ResponseTemplate,
-        matchers::{header, method, path},
-    };
-
-    fn transport(base: &str, retries: u32) -> Transport {
-        Transport::new(
-            Arc::new(StaticTokenCredential::new("tok")),
-            "scope",
-            base,
-            TransportConfig {
-                max_retries: retries,
-                ..Default::default()
-            },
-        )
-    }
-
-    #[tokio::test]
-    async fn attaches_bearer_and_returns_body() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/a"))
-            .and(header("authorization", "Bearer tok"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("hi"))
-            .mount(&server)
-            .await;
-        let r = transport(&server.uri(), 0)
-            .send(&RawRequest::new(Method::GET, "/a"))
-            .await
-            .unwrap();
-        assert_eq!(
-            (r.status, r.text()),
-            (reqwest::StatusCode::OK, "hi".to_string())
-        );
-    }
-
-    #[tokio::test]
-    async fn parses_graph_error() {
-        let server = MockServer::start().await;
-        Mock::given(path("/x"))
-            .respond_with(
-                ResponseTemplate::new(404)
-                    .insert_header("request-id", "rid")
-                    .set_body_json(
-                        serde_json::json!({"error":{"code":"itemNotFound","message":"gone"}}),
-                    ),
-            )
-            .mount(&server)
-            .await;
-        let e = transport(&server.uri(), 0)
-            .send(&RawRequest::new(Method::GET, "/x"))
-            .await
-            .unwrap_err();
-        match e {
-            Error::Http {
-                status,
-                code,
-                message,
-                request_id,
-            } => {
-                assert_eq!(status, 404);
-                assert_eq!(code.as_deref(), Some("itemNotFound"));
-                assert_eq!(message, "gone");
-                assert_eq!(request_id.as_deref(), Some("rid"));
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parses_sharepoint_errors() {
-        let h = HeaderMap::new();
-        let verbose = br#"{"error":{"code":"-1, Sys","message":{"lang":"en","value":"bad"}}}"#;
-        let light = br#"{"odata.error":{"code":"c","message":{"value":"m"}}}"#;
-        assert!(
-            matches!(parse_service_error(reqwest::StatusCode::BAD_REQUEST, &h, verbose), Error::Http { message, .. } if message == "bad")
-        );
-        assert!(
-            matches!(parse_service_error(reqwest::StatusCode::BAD_REQUEST, &h, light), Error::Http { code: Some(c), .. } if c == "c")
-        );
-        assert!(
-            matches!(parse_service_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, &h, b"plain"), Error::Http { message, .. } if message == "plain")
-        );
-    }
-
-    #[tokio::test]
-    async fn retries_429_with_retry_after() {
-        let server = MockServer::start().await;
-        Mock::given(path("/r"))
-            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        Mock::given(path("/r"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
-        let r = transport(&server.uri(), 2)
-            .send(&RawRequest::new(Method::GET, "/r"))
-            .await
-            .unwrap();
-        assert_eq!(r.status, reqwest::StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn gives_up_after_max_retries() {
-        let server = MockServer::start().await;
-        Mock::given(path("/r"))
-            .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "0"))
-            .mount(&server)
-            .await;
-        let e = transport(&server.uri(), 2)
-            .send(&RawRequest::new(Method::GET, "/r"))
-            .await
-            .unwrap_err();
-        assert_eq!(e.status(), Some(reqwest::StatusCode::SERVICE_UNAVAILABLE));
-        assert_eq!(server.received_requests().await.unwrap().len(), 3);
-    }
-
-    #[tokio::test]
-    async fn post_is_not_retried_after_a_gateway_timeout() {
-        let server = MockServer::start().await;
-        Mock::given(path("/r"))
-            .respond_with(ResponseTemplate::new(504))
-            .mount(&server)
-            .await;
-        let e = transport(&server.uri(), 2)
-            .send(&RawRequest::new(Method::POST, "/r"))
-            .await
-            .unwrap_err();
-        assert_eq!(e.status(), Some(reqwest::StatusCode::GATEWAY_TIMEOUT));
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn throttled_post_with_retry_after_is_retried() {
-        let server = MockServer::start().await;
-        Mock::given(path("/r"))
-            .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "0"))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        Mock::given(path("/r"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
-        let r = transport(&server.uri(), 2)
-            .send(&RawRequest::new(Method::POST, "/r"))
-            .await
-            .unwrap();
-        assert_eq!(r.status, reqwest::StatusCode::OK);
-        assert_eq!(server.received_requests().await.unwrap().len(), 2);
-    }
-
-    #[tokio::test]
-    async fn bodyless_writes_send_content_length_zero() {
-        let server = MockServer::start().await;
-        Mock::given(path("/r"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
-        let t = transport(&server.uri(), 0);
-        for m in [Method::POST, Method::PUT, Method::PATCH] {
-            t.send(&RawRequest::new(m, "/r")).await.unwrap();
-        }
-        for r in server.received_requests().await.unwrap() {
-            assert_eq!(r.headers.get("content-length").unwrap(), "0");
-        }
-    }
-
-    #[tokio::test]
-    async fn rejects_foreign_host_but_allows_anonymous() {
-        let t = transport("https://graph.example.com/v1", 0);
-        let e = t
-            .build_url(&RawRequest::new(Method::GET, "https://evil.example.org/x"))
-            .unwrap_err();
-        assert!(matches!(e, Error::Config(_)));
-        let mut r = RawRequest::new(Method::PUT, "https://upload.example.org/x");
-        r.anonymous = true;
-        assert!(t.build_url(&r).is_ok());
-    }
-
-    #[test]
-    fn builds_url_with_query() {
-        let t = transport("https://g.example.com/v1/", 0);
-        let mut r = RawRequest::new(Method::GET, "/me");
-        r.query.push(("$select".into(), "a b".into()));
-        assert_eq!(
-            t.build_url(&r).unwrap().as_str(),
-            "https://g.example.com/v1/me?%24select=a+b"
-        );
-    }
-
-    #[tokio::test]
-    async fn streams_body_in_chunks_and_copies_to_writer() {
-        let server = MockServer::start().await;
-        let data = vec![7u8; 1 << 20];
-        Mock::given(method("GET"))
-            .and(path("/big"))
-            .and(header("authorization", "Bearer tok"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(data.clone()))
-            .mount(&server)
-            .await;
-        let t = transport(&server.uri(), 0);
-        let mut s = t
-            .send_stream(&RawRequest::new(Method::GET, "/big"))
-            .await
-            .unwrap();
-        assert_eq!(s.status(), reqwest::StatusCode::OK);
-        let first = s.chunk().await.unwrap().unwrap();
-        assert!(!first.is_empty());
-
-        let mut out = Vec::new();
-        let n = t
-            .send_stream(&RawRequest::new(Method::GET, "/big"))
-            .await
-            .unwrap()
-            .copy_to(&mut out)
-            .await
-            .unwrap();
-        assert_eq!(n, 1_048_576);
-        assert_eq!(out, data);
-    }
-
-    #[tokio::test]
-    async fn stream_retries_before_handing_out_the_body() {
-        let server = MockServer::start().await;
-        Mock::given(path("/r"))
-            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        Mock::given(path("/r"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
-            .mount(&server)
-            .await;
-        let t = transport(&server.uri(), 2);
-        let mut out = Vec::new();
-        t.send_stream(&RawRequest::new(Method::GET, "/r"))
-            .await
-            .unwrap()
-            .copy_to(&mut out)
-            .await
-            .unwrap();
-        assert_eq!(out, b"ok");
-        assert_eq!(server.received_requests().await.unwrap().len(), 2);
-    }
-
-    #[tokio::test]
-    async fn stream_maps_error_status() {
-        let server = MockServer::start().await;
-        Mock::given(path("/missing"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(
-                serde_json::json!({"error":{"code":"itemNotFound","message":"gone"}}),
-            ))
-            .mount(&server)
-            .await;
-        let t = transport(&server.uri(), 0);
-        let e = t
-            .send_stream(&RawRequest::new(Method::GET, "/missing"))
-            .await
-            .unwrap_err();
-        assert_eq!(e.status(), Some(reqwest::StatusCode::NOT_FOUND));
-    }
-
-    #[tokio::test]
-    async fn stream_refuses_foreign_host() {
-        let server = MockServer::start().await;
-        let t = transport(&server.uri(), 0);
-        let e = t
-            .send_stream(&RawRequest::new(Method::GET, "https://evil.example.org/x"))
-            .await
-            .unwrap_err();
-        assert!(matches!(e, Error::Config(_)));
-        assert!(server.received_requests().await.unwrap().is_empty());
-    }
-}
+mod tests;
